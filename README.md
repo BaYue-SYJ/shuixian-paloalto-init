@@ -32,7 +32,7 @@
 |---|---|
 | Console 串口连接 | COM 枚举、波特率选择、实时终端（已清洗 ANSI 控制序列） |
 | SSH 连接 | Paramiko，可选接受未知主机密钥；Console/SSH 参数按模式隔离显示 |
-| Console 登录状态机 | 按设备实际提示分步发送；支持首次登录强制改密（`Enter old/new/Confirm password`） |
+| Console 自动登录 + 自动改密 | 设备已开机（ZTP 退出或未退出都行），左侧填出厂 `admin` / `admin`，点「Console 自动登录」，程序按设备提示自动完成 `Enter old → Enter new → Confirm password` 改密，新密码默认 `Password123` 并回填到「当前密码」框 |
 | 开机 ZTP 自动退出 | 检测 ZTP 提问 → `yes` → 二次确认 `y`，设备重启到标准模式，**无需再敲 `set system ztp disable`** |
 | 加电前预配置 | 参数先填好 → 等设备加电 → 自动退 ZTP、登录改密、写入参数、commit、回读核对 |
 | 恢复出厂（已知密码） | `request system private-data-reset`，与"开机退 ZTP"绑定为一个动作，不多重启一次 |
@@ -191,6 +191,27 @@
 
 **导入不会自动 commit** —— 加载到 candidate 后，请自行在终端看差异、确认后再提交。
 
+### 场景 F —— 设备已开机（不管 ZTP 退没退）：出厂账号一键登录并自动改密
+
+**适用**：设备已经通电放着（新机刚上电，或恢复出厂后），ZTP 提示已经退出或还没退出都行。不想自己盯着屏幕敲 `admin`、`Password:`、`Enter old password`、`Enter new password`、`Confirm password`。
+
+![自动登录并自动改密](docs/screenshots/08-auto-change-password.png)
+
+| 编号 | 做什么 |
+|---|---|
+| ① | 左侧「用户名」填 `admin`、「当前密码」填 `admin`（出厂默认）；连接方式选 Console |
+| ② | 点「Console 自动登录」 |
+| ③ | 程序按设备实际提示自动应答：`Password:` → `Enter old password :` → `Enter new password :` → `Confirm password :`，全程不用人工输入 |
+| ④ | 终端底部给出 `[INFO] 设备已改密，新密码已回填到「当前密码」框` 与 `[SUCCESS] 检测到 PAN-OS CLI 提示符；首次密码设置/修改流程已完成` |
+
+要点：
+
+- **不管设备当前有没有退出 ZTP 都能用**：若还停在 ZTP 提问，流程会自动回答 `yes` → `y`，等设备重启到标准模式后再继续登录；若 ZTP 已经退出，直接走登录
+- **自动改密规则**：设备要求改密时一律使用默认新密码 `Password123`（`core/panos_config.DEFAULT_NEW_PASSWORD`）；改密成功后回填到左侧「当前密码」框（可点眼睛查看）。若当前密码恰好也是 `Password123`，会自动改用 `Password1231`
+- 密码不写日志：终端只显示 `[当前密码已发送，内容隐藏]` / `[新密码已发送，内容隐藏]` 等占位
+- 登录成功后可直接点「读取设备信息」，或去「初始化参数」页下发参数
+- 若日志出现 `[ERROR] ... Login incorrect`：说明「当前密码」框里不是设备现在的密码；改成 `admin` 再点一次即可（截图里第一次就是密码填错，第二次输入 admin 后成功）
+
 ---
 
 ## 6. 参数默认值与规则
@@ -222,7 +243,7 @@
 | 机制 | 说明 |
 |---|---|
 | ZTP 自动退出 | 开机提问 `Do you want to exit ZTP mode ... (yes/no)[no]?` → `yes`；随后 `Do you want to continue (y/n)?` → `y`。**只发"答案 + `\r`"**，多发一个空回车会让设备重画提问、导致回答错位。兜底保留 `set system ztp disable`，但界面不暴露 |
-| 强制首次改密 | 新设备首次登录、恢复出厂后登录，设备都要求改密；不勾选任何东西也会用「新密码」完成，成功后回填到「当前密码」框 |
+| 强制首次改密 | 新设备首次登录、恢复出厂后登录，设备都要求改密；手动「Console 自动登录」或一键流程都会自动完成（`Enter old → Enter new → Confirm password`），成功后回填到「当前密码」框 |
 | commit | PAN-OS 10.x 是异步作业：提交后 `Ctrl+C` 返回命令行，再 `run show jobs id N` 轮询；若设备 auto-commit 未完成导致拒绝，等 30 秒重试 |
 | 终端清洗 | 剔除 CSI/OSC 转义与 NUL，维护"当前行"缓冲 + CR 状态机，还原逐字符回显的行重画；一段连续输出只打一个时间戳 |
 | 登录中间态自愈 | 登录前先 `Ctrl+C` + 回车打断 `Password:` / `Enter new password:` / `Confirm password` 等中间态，避免把用户名当密码发出去 |

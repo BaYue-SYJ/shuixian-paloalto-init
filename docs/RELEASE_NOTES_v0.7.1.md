@@ -7,6 +7,7 @@ Palo Alto 防火墙初始化与自动化工具（Windows / PySide6）。把新�
 ## 主要功能
 
 - **Console / SSH 双通道**，参数按模式自动隔离；实时终端已清洗 ANSI 控制序列，逐字符回显不再堆成乱码
+- **Console 自动登录 + 自动改密**：设备已开机（ZTP 退没退都行），左侧填出厂 `admin` / `admin` 点一下，自动完成强制改密（新密码默认 `Password123`，自动回填到「当前密码」框）
 - **开机 ZTP 自动退出**：检测提问 → `yes` → 二次确认 `y`，无需再敲 `set system ztp disable`
 - **加电前预配置**：先填参数，等设备上电后自动退 ZTP、登录改密、写入参数、commit、回读核对
 - **恢复出厂（已知密码）**：与"开机退 ZTP"绑定为一个动作；提供「一键恢复出厂 + 下发初始化参数」和「只恢复出厂 + 跳过 ZTP（不写配置）」两个入口
@@ -28,7 +29,7 @@ Palo Alto 防火墙初始化与自动化工具（Windows / PySide6）。把新�
 
 ## 界面预览
 
-红框与编号标出每一步是干什么的，完整 7 张见 [docs/screenshots](https://github.com/BaYue-SYJ/shuixian-paloalto-init/tree/main/docs/screenshots)。
+红框与编号标出每一步是干什么的，完整 8 张见 [docs/screenshots](https://github.com/BaYue-SYJ/shuixian-paloalto-init/tree/main/docs/screenshots)。
 
 ![界面总览](https://raw.githubusercontent.com/BaYue-SYJ/shuixian-paloalto-init/main/docs/screenshots/01-overview.png)
 
