@@ -39,7 +39,7 @@
 | 一键恢复出厂 + 初始化 | 重置 → 退 ZTP → 登录改密 → 下发初始化参数 → commit → 核对 |
 | 只恢复出厂 | 重置 → 退 ZTP → 登录改密，**不写任何配置** |
 | 管理口参数下发 | hostname / IP / 掩码 / 网关 / 主备 DNS / 主备 NTP，自动生成 CLI 命令、预览、复制、下发 + commit |
-| 配置备份与恢复 | 通过本机 TFTP 导出 `running-config.xml`、导入 Candidate、保存 config diff、CLI 配置提取 |
+| 配置备份与恢复 | TFTP 原生 XML 导出/导入（导入后 diff 可选）；SET 命令：把 running 导出成 `set ...` 清单，并支持小批量预发一键导回（约 1 秒/条） |
 | 审计日志与脱敏 | 自动记录 `.log` + `.jsonl`，密码 / `phash` / API key 脱敏，XML 载荷不入日志 |
 | 忘记密码（维护模式） | ⛔ **暂未启用**，代码保留在 `core/maint_flow.py`，界面有醒目的不可用横幅 |
 
@@ -186,31 +186,19 @@
 | 编号 | 步骤 |
 |---|---|
 | ① | 填「本机 TFTP IPv4」（参考左下角 ⑤ 网卡列表，要与设备管理口同网段）和备份目录 |
-| ② | 「一键导出 running-config.xml」把设备当前配置经 CLI + 本机 TFTP 拉到本地；「选择 XML 导入」把文件加载成 Candidate Configuration，并保存 `config diff` |
-| ③ | 「CLI 配置提取（Web 页面不可用时）」：直接提取 CLI 格式配置留档（展示用，不能直接 load） |
+| ② | **原生 XML**：「一键导出 running-config.xml」走 CLI + 本机 TFTP 把设备当前配置拉到本地；「选择 XML 并导入候选配置」把文件加载为 Candidate Configuration。下方「导入后生成 config diff」默认不勾（大配置 diff 输出很慢），需要时勾上 |
+| ③ | **SET 命令**：「一键导出为 set 命令」把 running 配置导出成 `set ...` 命令清单（txt）；「选择 set 文件并导入回设备」把 set 命令逐批写回 Candidate（小批量预发，约 1 秒/条；设备不收的空占位记为"跳过"） |
 
-**导入不会自动 commit** —— 加载到 candidate 后，请自行在终端看差异、确认后再提交。
+**导入都不会自动 commit** —— 加载到 candidate 后，请自行确认差异后再手动 commit。
 
-### 场景 F —— 设备已开机（不管 ZTP 退没退）：出厂账号一键登录并自动改密
+**XML 导入提速**：`load config from` 改为按提示符判定完成（大配置要几十秒也会等它跑完，不再靠"静默几秒"提前截断）；导入完成后默认**不再自动执行** `run show config diff`（大配置 diff 文本几十 KB 起，9600 串口几分钟打不完，之前 90 秒超时还会截断文件），需要时勾选复选框即可，超时放宽到 30 分钟。
 
-**适用**：设备已经通电放着（新机刚上电，或恢复出厂后），ZTP 提示已经退出或还没退出都行。不想自己盯着屏幕敲 `admin`、`Password:`、`Enter old password`、`Enter new password`、`Confirm password`。
+**SET 命令说明**：
 
-![自动登录并自动改密](docs/screenshots/08-auto-change-password.png)
-
-| 编号 | 做什么 |
-|---|---|
-| ① | 左侧「用户名」填 `admin`、「当前密码」填 `admin`（出厂默认）；连接方式选 Console |
-| ② | 点「Console 自动登录」 |
-| ③ | 程序按设备实际提示自动应答：`Password:` → `Enter old password :` → `Enter new password :` → `Confirm password :`，全程不用人工输入 |
-| ④ | 终端底部给出 `[INFO] 设备已改密，新密码已回填到「当前密码」框` 与 `[SUCCESS] 检测到 PAN-OS CLI 提示符；首次密码设置/修改流程已完成` |
-
-要点：
-
-- **不管设备当前有没有退出 ZTP 都能用**：若还停在 ZTP 提问，流程会自动回答 `yes` → `y`，等设备重启到标准模式后再继续登录；若 ZTP 已经退出，直接走登录
-- **自动改密规则**：设备要求改密时一律使用默认新密码 `Password123`（`core/panos_config.DEFAULT_NEW_PASSWORD`）；改密成功后回填到左侧「当前密码」框（可点眼睛查看）。若当前密码恰好也是 `Password123`，会自动改用 `Password1231`
-- 密码不写日志：终端只显示 `[当前密码已发送，内容隐藏]` / `[新密码已发送，内容隐藏]` 等占位
-- 登录成功后可直接点「读取设备信息」，或去「初始化参数」页下发参数
-- 若日志出现 `[ERROR] ... Login incorrect`：说明「当前密码」框里不是设备现在的密码；改成 `admin` 再点一次即可（截图里第一次就是密码填错，第二次输入 admin 后成功）
+- 导出取的是 **running 配置**：`show config running` 原始为花括号嵌套格式，程序用 `curly_set` 转换器转成 `set ...`，与设备 configure 模式 set 输出逐条对齐（真机 PA-440 上 109 条全对）
+- 导入是**小批量预发**：每批 8 条连发，然后发一条标记命令（`run show system info | match sw-version`）按它的回显确认整批执行完，实测 109 条约 2 分钟（逐条等提示符的做法约 1.5 秒/条以上）
+- set 只能新增/覆盖，**不会删除**快照里没有的现有项；要整份还原请用原生 XML 导入
+- 导出结果里可能含少量"空占位"命令（如 `set shared application`），设备对这类命令回 `Invalid syntax`，导入时会自动归为「跳过」而不是失败
 
 ---
 

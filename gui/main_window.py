@@ -15,7 +15,7 @@ from core.workers import (DeviceReader, ConsoleLoginWorker, ConfigPusher,
                           KnownPasswordInitWorker, PreStageWorker, MaintenanceResetWorker)
 from core import factory_reset as fr
 from core.audit_log import AuditLogger
-from core.config_transfer import ConfigTransferWorker, CliXmlViewWorker
+from core.config_transfer import ConfigTransferWorker, SetConfigWorker, parse_set_file
 from pathlib import Path
 from core.panos_config import (
     DEFAULT_INIT_PARAMS,
@@ -67,7 +67,7 @@ class MainWindow(QMainWindow):
         self.ztp_worker = None
         self.onekey_worker = None
         self.transfer_worker = None
-        self.cli_xml_worker = None
+        self.set_worker = None
         self.prestage_worker = None
         self.audit = AuditLogger()
         self.connected = False
@@ -90,7 +90,7 @@ class MainWindow(QMainWindow):
         header = QHBoxLayout()
         title = QLabel("PA-Init")
         title.setStyleSheet("font-size:25px;font-weight:700;color:#ffffff;")
-        self.subtitle = QLabel("Palo Alto Firewall Initialization & Automation Toolkit  |  v0.7.1")
+        self.subtitle = QLabel("Palo Alto Firewall Initialization & Automation Toolkit  |  v0.7.2")
         self.subtitle.setStyleSheet("color:#9aa9ba;")
         # 窗口变窄时让副标题被裁而不是把整行撑宽
         self.subtitle.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -408,24 +408,33 @@ class MainWindow(QMainWindow):
         row.addWidget(self.xml_export_btn)
         row.addWidget(self.xml_import_btn)
         tl.addLayout(row)
-        note = QLabel("导入会替换设备 Candidate Configuration，但不会自动 Commit。"
-                      "导入后请检查终端里的差异，确认无误再手动 commit。建议先导出当前配置留底。")
+        note = QLabel("导入会替换设备 Candidate Configuration，但不会自动 Commit；确认无误再手动 commit。"
+                      "配置大时导入完成后默认不生成 diff（9600 串口输出 diff 很慢）。")
         note.setWordWrap(True)
         note.setStyleSheet("color:#f0b27a;font-size:12px;")
         tl.addWidget(note)
+        self.xml_diff_cb = QCheckBox("导入后生成 config diff（配置大时很慢，可选）")
+        self.xml_diff_cb.setChecked(False)
+        tl.addWidget(self.xml_diff_cb)
         cfg.addWidget(transfer_box)
 
-        cli_box = QGroupBox("CLI 配置提取（Web 页面不可用时）")
-        cl = QVBoxLayout(cli_box)
-        self.cli_xml_btn = QPushButton("通过 CLI 提取 XML 格式配置展示")
-        self.cli_xml_btn.clicked.connect(self.extract_cli_xml_view)
-        cl.addWidget(self.cli_xml_btn)
-        cnote = QLabel("这是 CLI 的 config-output-format xml 展示格式，不是可直接 load 的原生快照；"
-                       "恢复/迁移请用上面的 TFTP 原生导出。")
-        cnote.setWordWrap(True)
-        cnote.setStyleSheet("color:#f0b27a;font-size:12px;")
-        cl.addWidget(cnote)
-        cfg.addWidget(cli_box)
+        set_box = QGroupBox("SET 命令导出 / 导入（CLI，不依赖 TFTP）")
+        sl = QVBoxLayout(set_box)
+        srow = QHBoxLayout()
+        self.set_export_btn = QPushButton("一键导出为 set 命令")
+        self.set_export_btn.clicked.connect(self.export_set_commands)
+        self.set_import_btn = QPushButton("选择 set 文件并导入回设备")
+        self.set_import_btn.clicked.connect(self.import_set_commands)
+        srow.addWidget(self.set_export_btn)
+        srow.addWidget(self.set_import_btn)
+        sl.addLayout(srow)
+        snote = QLabel("导出的是整份配置的 set 命令清单（txt），可再一键逐条导回设备。"
+                       "导入只做 set（新增/覆盖），不删除快照里没有的现有项，且不会自动 commit；"
+                       "需要整份还原请用上面的原生 XML 导出/导入。")
+        snote.setWordWrap(True)
+        snote.setStyleSheet("color:#f0b27a;font-size:12px;")
+        sl.addWidget(snote)
+        cfg.addWidget(set_box)
 
         self.config_status = QLabel("空闲")
         self.config_status.setWordWrap(True)
@@ -547,7 +556,7 @@ class MainWindow(QMainWindow):
         self.about = QWidget()
         about_layout = QVBoxLayout(self.about)
         about_text = QLabel(
-            "当前版本：v0.7.1（方式二维护模式流程搁置；方式一保持）\n\n"
+            "当前版本：v0.7.2（SET 命令导出/导入；XML 导入提速）\n\n"
             "已实现：网卡/串口枚举、SSH/Console 连接、终端手动输入、登录确认、设备信息读取、初始化参数收集与预览。\n\n"
             "Console 登录：填写左侧用户名和密码，点击“Console 自动登录”；程序按设备实际提示分步发送用户名与密码，密码不会写入日志。\n\n"
             "下发能力：初始化参数页可生成 PAN-OS CLI 命令、复制命令，或直接下发并 commit（需二次输入 COMMIT 确认）。\n\n"
@@ -626,7 +635,7 @@ class MainWindow(QMainWindow):
         self.timer.stop()
         for b in (self.prestage_btn, self.onekey_btn, self.reset_only_btn,
                   self.push_btn, self.plan_button, self.read_btn,
-                  self.xml_export_btn, self.xml_import_btn, self.cli_xml_btn):
+                  self.xml_export_btn, self.xml_import_btn, self.set_export_btn, self.set_import_btn):
             b.setEnabled(False)
         self.prestage_stop_btn.setEnabled(True)
         self.send_command_btn.setEnabled(False)
@@ -652,7 +661,7 @@ class MainWindow(QMainWindow):
         self.timer.start(180)
         for b in (self.prestage_btn, self.onekey_btn, self.reset_only_btn,
                   self.push_btn, self.plan_button, self.xml_export_btn,
-                  self.xml_import_btn, self.cli_xml_btn):
+                  self.xml_import_btn, self.set_export_btn, self.set_import_btn):
             b.setEnabled(True)
         self.prestage_stop_btn.setEnabled(False)
         self.send_command_btn.setEnabled(True)
@@ -807,7 +816,7 @@ class MainWindow(QMainWindow):
                          (self.ztp_worker, "退出 ZTP"),
                          (self.onekey_worker, "一键初始化"),
                          (self.transfer_worker, "配置传输"),
-                         (self.cli_xml_worker, "CLI 提取"),
+                         (self.set_worker, "SET 命令导入导出"),
                          (self.prestage_worker, "预配置监听")):
             if w and w.isRunning():
                 QMessageBox.information(self, "任务进行中", f"{label}正在进行，请等待结束后再断开。")
@@ -1076,7 +1085,7 @@ class MainWindow(QMainWindow):
     def _reset_busy(self):
         for w in (self.pusher, self.login_worker, self.reader,
                   self.reset_worker, self.boot_watcher, self.ztp_worker,
-                  self.onekey_worker, self.transfer_worker, self.cli_xml_worker,
+                  self.onekey_worker, self.transfer_worker, self.set_worker,
                   self.prestage_worker):
             if w and w.isRunning():
                 QMessageBox.information(self, "有任务在跑", "请等待当前任务结束后再操作。")
@@ -1088,7 +1097,7 @@ class MainWindow(QMainWindow):
         if not self.connected or not self.driver or not self.cli_logged_in:
             QMessageBox.information(self, "设备未就绪", "请先连接设备并确认已进入 PAN-OS CLI。")
             return False
-        for w in (self.transfer_worker, self.cli_xml_worker):
+        for w in (self.transfer_worker, self.set_worker):
             if w and w.isRunning():
                 QMessageBox.information(self, "任务进行中", "请等待当前配置传输任务结束。")
                 return False
@@ -1125,14 +1134,16 @@ class MainWindow(QMainWindow):
             return
 
         self.timer.stop()
-        for b in (self.xml_export_btn, self.xml_import_btn, self.cli_xml_btn,
+        for b in (self.xml_export_btn, self.xml_import_btn, self.set_export_btn, self.set_import_btn,
                   self.disconnect_btn, self.send_command_btn, self.read_btn,
                   self.push_btn, self.onekey_btn, self.reset_only_btn):
             b.setEnabled(False)
         self.command_input.setEnabled(False)
         self.config_status.setText("配置传输进行中…")
         self.log("INFO", f"开始原生 XML {'导出' if action == 'export' else '导入'}；TFTP host={ip}")
-        self.transfer_worker = ConfigTransferWorker(self.driver, action, folder, ip, filename, parent=self)
+        want_diff = bool(getattr(self, "xml_diff_cb", None) and self.xml_diff_cb.isChecked())
+        self.transfer_worker = ConfigTransferWorker(self.driver, action, folder, ip, filename,
+                                                    want_diff=want_diff, parent=self)
         self.transfer_worker.log.connect(self.log)
         self.transfer_worker.done.connect(self.config_transfer_finished)
         self.transfer_worker.start()
@@ -1158,7 +1169,7 @@ class MainWindow(QMainWindow):
 
     def config_transfer_finished(self, ok, message, path):
         self.timer.start(180)
-        for b in (self.xml_export_btn, self.xml_import_btn, self.cli_xml_btn,
+        for b in (self.xml_export_btn, self.xml_import_btn, self.set_export_btn, self.set_import_btn,
                   self.push_btn, self.onekey_btn, self.reset_only_btn):
             b.setEnabled(True)
         self.disconnect_btn.setEnabled(self.connected)
@@ -1169,30 +1180,59 @@ class MainWindow(QMainWindow):
         self.log("SUCCESS" if ok else "ERROR", message)
         (QMessageBox.information if ok else QMessageBox.critical)(self, "配置传输", message)
 
-    def extract_cli_xml_view(self):
+    def export_set_commands(self):
         if not self._require_cli():
             return
-        default = str(Path(self.backup_dir_input.text() or "backups").resolve() / "cli-config-xml-view.txt")
-        path, _ = QFileDialog.getSaveFileName(self, "保存 CLI XML 展示结果", default,
-                                              "Text files (*.txt);;XML-like files (*.xml)")
+        default = str(Path(self.backup_dir_input.text() or "backups").resolve() / "set-config.txt")
+        path, _ = QFileDialog.getSaveFileName(self, "保存 set 命令配置", default, "Text files (*.txt)")
         if not path:
             return
+        self._start_set_worker("export", path)
+
+    def import_set_commands(self):
+        if not self._require_cli():
+            return
+        start_dir = self.backup_dir_input.text() or "backups"
+        file_path, _ = QFileDialog.getOpenFileName(self, "选择 set 命令文件", start_dir,
+                                                   "Text files (*.txt);;All files (*.*)")
+        if not file_path:
+            return
+        try:
+            text = Path(file_path).read_text(encoding="utf-8", errors="replace")
+            cmds, skipped = parse_set_file(text)
+        except Exception as exc:
+            QMessageBox.warning(self, "读取失败", str(exc))
+            return
+        if not cmds:
+            QMessageBox.warning(self, "没有 set 命令", "文件里找不到以 set 开头的命令行。")
+            return
+        if QMessageBox.question(
+            self, "确认导入 set 命令",
+            "将把 %d 条 set 命令逐条下发到设备（忽略 %d 行非 set 内容）。\n"
+            "导入只写入 Candidate Configuration，不会自动 commit；也不会删除快照里没有的现有项。\n\n"
+            "确定开始？" % (len(cmds), skipped),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self._start_set_worker("import", file_path)
+
+    def _start_set_worker(self, action, path):
         self.timer.stop()
-        for b in (self.cli_xml_btn, self.xml_export_btn, self.xml_import_btn,
+        for b in (self.set_export_btn, self.set_import_btn, self.xml_export_btn, self.xml_import_btn,
                   self.disconnect_btn, self.send_command_btn, self.read_btn,
-                  self.push_btn, self.onekey_btn):
+                  self.push_btn, self.onekey_btn, self.reset_only_btn):
             b.setEnabled(False)
         self.command_input.setEnabled(False)
-        self.config_status.setText("正在通过 CLI 提取配置展示…")
-        self.log("INFO", "开始 CLI XML 格式配置提取（展示格式，不是可导入快照）。")
-        self.cli_xml_worker = CliXmlViewWorker(self.driver, path, parent=self)
-        self.cli_xml_worker.log.connect(self.log)
-        self.cli_xml_worker.done.connect(self.cli_xml_finished)
-        self.cli_xml_worker.start()
+        self.config_status.setText("正在导出 set 命令…" if action == "export" else "正在导入 set 命令…")
+        self.log("INFO", "开始 SET 命令%s。" % ("导出" if action == "export" else "导入"))
+        self.set_worker = SetConfigWorker(self.driver, action, path, parent=self)
+        self.set_worker.log.connect(self.log)
+        self.set_worker.done.connect(self.set_commands_finished)
+        self.set_worker.start()
 
-    def cli_xml_finished(self, ok, message, path):
+    def set_commands_finished(self, ok, message, path):
         self.timer.start(180)
-        for b in (self.cli_xml_btn, self.xml_export_btn, self.xml_import_btn, self.push_btn, self.onekey_btn):
+        for b in (self.set_export_btn, self.set_import_btn, self.xml_export_btn, self.xml_import_btn,
+                  self.push_btn, self.onekey_btn, self.reset_only_btn):
             b.setEnabled(True)
         self.disconnect_btn.setEnabled(self.connected)
         self.send_command_btn.setEnabled(self.connected)
@@ -1200,7 +1240,7 @@ class MainWindow(QMainWindow):
         self.read_btn.setEnabled(self.connected and self.cli_logged_in)
         self.config_status.setText(message)
         self.log("SUCCESS" if ok else "ERROR", message)
-        (QMessageBox.information if ok else QMessageBox.critical)(self, "CLI 提取", f"{message}\n\n{path}")
+        (QMessageBox.information if ok else QMessageBox.critical)(self, "SET 命令", message)
 
     def start_reset_without_push(self):
         """只恢复出厂 + 开机退 ZTP，不下发任何配置。"""
@@ -1232,7 +1272,7 @@ class MainWindow(QMainWindow):
         self.timer.stop()
         for btn in (self.onekey_btn, self.reset_only_btn, self.boot_btn,
                     self.push_btn, self.plan_button, self.read_btn,
-                    self.xml_export_btn, self.xml_import_btn, self.cli_xml_btn):
+                    self.xml_export_btn, self.xml_import_btn, self.set_export_btn, self.set_import_btn):
             btn.setEnabled(False)
         self.send_command_btn.setEnabled(False)
         self.command_input.setEnabled(False)
@@ -1360,7 +1400,7 @@ class MainWindow(QMainWindow):
         self.timer.stop()
         for b in (self.boot_btn, self.onekey_btn, self.reset_only_btn,
                   self.push_btn, self.plan_button, self.read_btn,
-                  self.xml_export_btn, self.xml_import_btn, self.cli_xml_btn):
+                  self.xml_export_btn, self.xml_import_btn, self.set_export_btn, self.set_import_btn):
             b.setEnabled(False)
         self.send_command_btn.setEnabled(False)
         self.command_input.setEnabled(False)
@@ -1381,7 +1421,7 @@ class MainWindow(QMainWindow):
         self.timer.start(180)
         for b in (self.boot_btn, self.onekey_btn, self.reset_only_btn,
                   self.push_btn, self.plan_button, self.xml_export_btn,
-                  self.xml_import_btn, self.cli_xml_btn):
+                  self.xml_import_btn, self.set_export_btn, self.set_import_btn):
             b.setEnabled(True)
         self.maint_push_cb.setEnabled(True)
         self.send_command_btn.setEnabled(True)
@@ -1465,7 +1505,7 @@ class MainWindow(QMainWindow):
                          (self.ztp_worker, "退出 ZTP"),
                          (self.onekey_worker, "一键初始化"),
                          (self.transfer_worker, "配置传输"),
-                         (self.cli_xml_worker, "CLI 提取"),
+                         (self.set_worker, "SET 命令导入导出"),
                          (self.prestage_worker, "预配置监听")):
             if w and w.isRunning():
                 QMessageBox.warning(self, "任务进行中", f"{label}正在进行，请等待结束后再关闭程序。")

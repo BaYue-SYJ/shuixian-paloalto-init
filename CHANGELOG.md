@@ -81,6 +81,28 @@ v0.3：配置计划生成、Dry Run、人工确认。
 v0.4：分阶段执行、Commit、回读验证与报告。
 
 
+## v0.7.2 SET 命令导出/导入 + XML 导入提速（真机验证）
+
+### SET 命令导出（替换原「CLI 配置提取 XML 展示」）
+- 原来导出的是 CLI 展示格式（多段 `<response>` + 命令回显），根本无法 `load config`，已废弃
+- 新做法：操作模式 `show config running` 取到的是花括号嵌套格式 → `curly_to_set` 转成 `set ...` 命令清单（txt）
+- 转换要点：剥离 `devices/<name>`、`vsys/<name>` 前缀；vsys 下空占位跳过；`[ a b]` 规范成 `[ a b ]`；规则块 `name <uuid>` 只留 name；无值叶子保留（`type static`、`virtual-wire` 等有效项）
+- 真机对照（PA-440 / 10.2.14-h1，同一份配置）：转换输出 109 条 vs 设备 configure 模式 `show` set 格式输出 109 条 —— 集合完全一致
+- 若人还停在 configure 模式，先自动 `exit` 回操作模式再导出
+
+### SET 批量导入（小批量预发）
+- 每批 8 条连发，再发一条标记命令（`run show system info | match sw-version`），以它的输出出现判定整批执行完 —— 不受回显折行/屏幕重绘影响，也不依赖提示符计数
+- 真机：109 条用 128 秒（旧逐条模式约 1.5 秒/条以上）；成功 101、跳过 8（空占位）、失败 0；导入后 `run show config diff` 为空（候选与 running 一致）
+- 空占位（`set shared application` 等无值叶子）设备回 `Invalid syntax`，归为「跳过」不算失败
+- 不自动 commit；set 只新增/覆盖，不删除快照里没有的项
+
+### 原生 XML 导入提速
+- `load config from` 改成按提示符判定完成（原先靠"静默 1.5 秒"，大配置会提前往下走）；超时 900 秒，每 10 秒打一次进度
+- 导入完成后默认不再自动执行 `run show config diff`（大配置 diff 几十 KB 起，9600 串口输出很慢，原 90 秒超时还会截断文件）；界面新增复选框「导入后生成 config diff」，勾选后超时放宽到 1800 秒
+- TFTP 传输等待 30s → 300s
+
+真机验证（PA-440，candidate 先 `revert config` 清空后）：导出 109 条 → 批量导入 128s（101 成功 / 8 跳过 / 0 失败）→ `run show config diff` 空。
+
 ## v0.7.1 方式二（忘记密码）搁置
 
 按老板决定，先把 v0.7.0 的维护模式全自动流程**搁置、不开放**：
